@@ -7,24 +7,140 @@ from constants import *
 import numpy as np
 import time
 
-@register_agent("student_agent")          # do not change this string
+
+@register_agent("student_agent")
 class StudentAgent(Agent):
     def __init__(self):
-        """Set up your agent. This runs once per game, before the first move, and must finish
-        within INIT_TIME_LIMIT seconds."""
         super().__init__()
         self.name = "StudentAgent"
 
     def step(self, board, reserves, player, opponent):
-        """Return the Move you want to play.
-
-        Takes: board, reserves - your own copies of the current position.
-               player, opponent - your player number (1 or 2) and the other one.
-        Agent.step in agents/agent.py explains each argument and the time limit.
-        """
         start = time.perf_counter()
-        # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
-        # helpers.get_valid_moves / check_winner already respect them; your own
-        # move generator and evaluation function must too.
-        # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
-        return random_move(board, reserves, player)
+        deadline = start + 1.8
+
+        moves = get_valid_moves(board, reserves, player)
+
+        if not moves:
+            return None
+
+        best_move = moves[0]
+        best_score = float("-inf")
+
+        alpha = float("-inf")
+        beta = float("inf")
+
+        depth = 2
+
+        for move in moves:
+            if time.perf_counter() >= deadline:
+                break
+
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, player, move)
+
+            try:
+                score = self.minimax(
+                    b, r, depth - 1,
+                    opponent, player,
+                    alpha, beta, deadline
+                )
+            except TimeoutError:
+                break
+
+            if score > best_score:
+                best_score = score
+                best_move = move
+
+            alpha = max(alpha, best_score)
+
+            if score == 100000:
+                return best_move
+
+        return best_move
+
+    def minimax(self, board, reserves, depth,
+                current_player, player,
+                alpha, beta, deadline):
+
+        if time.perf_counter() >= deadline:
+            raise TimeoutError
+
+        opponent = 3 - player
+        last_mover = 3 - current_player
+        winner = check_winner(board, last_mover)
+
+        if winner == player:
+            return 100000
+
+        if winner == opponent:
+            return -100000
+
+        moves = get_valid_moves(
+            board, reserves, current_player
+        )
+
+        if not moves:
+            if current_player == player:
+                return -100000
+            return 100000
+
+        if depth == 0:
+            return self.evaluate(board, player)
+
+        # MAX player
+        if current_player == player:
+            best_score = float("-inf")
+
+            for move in moves:
+                b, r = copy_state(board, reserves)
+                execute_move(b, r, current_player, move)
+
+                score = self.minimax(
+                    b, r, depth - 1,
+                    3 - current_player, player,
+                    alpha, beta, deadline
+                )
+
+                best_score = max(best_score, score)
+                alpha = max(alpha, best_score)
+
+                if alpha >= beta:
+                    break
+
+            return best_score
+
+        # MIN player
+        else:
+            best_score = float("inf")
+
+            for move in moves:
+                b, r = copy_state(board, reserves)
+                execute_move(b, r, current_player, move)
+
+                score = self.minimax(
+                    b, r, depth - 1,
+                    3 - current_player, player,
+                    alpha, beta, deadline
+                )
+
+                best_score = min(best_score, score)
+                beta = min(beta, best_score)
+
+                if alpha >= beta:
+                    break
+
+            return best_score
+
+    def evaluate(self, board, player):
+        owners, sizes = top_view(board)
+        opponent = 3 - player
+
+        my_score = np.sum(
+            (sizes + 1)[owners == player]
+        )
+
+        opponent_score = np.sum(
+            (sizes + 1)[owners == opponent]
+        )
+
+        return int(my_score - opponent_score)
