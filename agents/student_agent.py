@@ -28,6 +28,15 @@ class StudentAgent(Agent):
 
         # Enable only during local experiments
         self.debug = False
+        # Precompute evaluation weights
+        self.line_weights = (0, 5, 25, 120, 100000)
+        self.reserve_weights = (1, 2, 4)
+
+        # Precompute winning line coordinates
+        self.lines = [
+            tuple((int(r), int(c)) for r, c in line)
+            for line in LINES[WIN_LENGTH]
+        ]
 
     def step(self, board, reserves, player, opponent):
         # Leave a safety margin for the time limit
@@ -332,88 +341,93 @@ class StudentAgent(Agent):
 
         return best_score
 
+    
     def evaluate(self, board, reserves, player):
-        # Extract the owner and size of each visible top piece
+        # Extract visible piece information
         owners, sizes = top_view(board)
         opponent = 3 - player
 
+        # Convert arrays for repeated scalar access
+        owners = owners.tolist()
+        sizes = sizes.tolist()
+
         score = 0
 
-        # 1. Line evaluation
-        line_weights = [0, 5, 25, 120, 100000]
+        # Reuse precomputed line weights
+        line_weights = self.line_weights
 
-        for line in LINES[WIN_LENGTH]:
-            cells = [(int(r), int(c)) for r, c in line]
-
-            # Skip lines containing an obstacle
-            if any(owners[r, c] not in (0, 1, 2)
-                   for r, c in cells):
-                continue
-
-            # Count visible pieces and large pieces in each line
+        # 1. Line evaluation and position control
+        for line in self.lines:
             my_count = 0
             opp_count = 0
             my_large = 0
             opp_large = 0
+            blocked = False
 
-            for r, c in cells:
-                if owners[r, c] == player:
+            for r, c in line:
+                owner = owners[r][c]
+                size = sizes[r][c]
+
+                # Ignore lines containing an obstacle
+                if owner not in (0, 1, 2):
+                    blocked = True
+                    break
+
+                if owner == player:
                     my_count += 1
 
-                    if sizes[r, c] == 2:
+                    if size == 2:
                         my_large += 1
 
-                elif owners[r, c] == opponent:
+                elif owner == opponent:
                     opp_count += 1
 
-                    if sizes[r, c] == 2:
+                    if size == 2:
                         opp_large += 1
 
-            # Reward open lines with no opponent pieces
+            if blocked:
+                continue
+
+            # Reward our potential winning lines
             if opp_count == 0:
                 score += line_weights[my_count]
 
-            # Give partial credit to lines with coverable opponents
             elif opp_large == 0:
                 score += 0.25 * line_weights[my_count]
 
-            # Evaluate opponent's potential winning line
+            # Penalize the opponent's potential winning lines
             if my_count == 0:
                 score -= line_weights[opp_count]
 
-            # Apply a smaller penalty to partially blocked lines
             elif my_large == 0:
                 score -= 0.25 * line_weights[opp_count]
 
-            # 2. Position control
-            score += my_count
-            score -= opp_count
+            # Reward control of multiple winning lines
+            score += my_count - opp_count
 
-        # 3. Piece strength
-        # Small = 1, Medium = 2, Large = 3
-        # Larger pieces are harder to cover
-        my_piece_score = np.sum(
-            (sizes + 1)[owners == player]
-        )
+        # 2. Piece strength
+        piece_score = 0
 
-        opp_piece_score = np.sum(
-            (sizes + 1)[owners == opponent]
-        )
+        for owner_row, size_row in zip(owners, sizes):
+            for owner, size in zip(owner_row, size_row):
 
-        score += 2 * (my_piece_score - opp_piece_score)
+                if owner == player:
+                    piece_score += size + 1
 
-        # 4. Reserve evaluation
-        # Remaining large pieces provide more flexibility
-        reserve_weights = np.array([1, 2, 4])
+                elif owner == opponent:
+                    piece_score -= size + 1
 
-        my_reserve = np.sum(
-            reserves[player] * reserve_weights
-        )
+        score += 2 * piece_score
 
-        opp_reserve = np.sum(
-            reserves[opponent] * reserve_weights
-        )
+        # 3. Reserve evaluation
+        reserve_score = 0
 
-        score += 0.5 * (my_reserve - opp_reserve)
+        for size, weight in enumerate(self.reserve_weights):
+            reserve_score += weight * (
+                int(reserves[player, size])
+                - int(reserves[opponent, size])
+            )
+
+        score += 0.5 * reserve_score
 
         return float(score)
