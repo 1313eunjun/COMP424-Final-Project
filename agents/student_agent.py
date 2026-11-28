@@ -14,57 +14,90 @@ class StudentAgent(Agent):
         super().__init__()
         self.name = "StudentAgent"
 
+    
     def step(self, board, reserves, player, opponent):
-        # Leave a safety margin for the 2 second time limit
+        # Leave a safety margin for the 2-second time limit
         start = time.perf_counter()
         deadline = start + 1.8
 
-        # Generate all legal moves for the current player
+        # Generate all legal moves
         moves = get_valid_moves(board, reserves, player)
 
         if not moves:
             return None
 
-        # Keep a legal fallback move in case time runs out
+        # Keep a legal fallback move
+        best_move = moves[0]
+
+        # Start searching from depth 1
+        depth = 1
+
+        while time.perf_counter() < deadline:
+
+            try:
+                move, score = self.search_depth(
+                    board, reserves, player, opponent,
+                    moves, depth, deadline
+                )
+
+            except TimeoutError:
+                # Discard the incomplete search
+                break
+
+            # Update only after completing the entire depth
+            best_move = move
+
+            # Stop if a guaranteed win is found
+            if score == 100000:
+                break
+
+            # Search one ply deeper
+            depth += 1
+
+        # Return the best move from the last completed depth
+        return best_move
+
+
+    def search_depth(self, board, reserves, player,
+                     opponent, moves, depth, deadline):
+
+        # Initialize the best move and alpha-beta bounds
         best_move = moves[0]
         best_score = float("-inf")
 
-        # Keep a legal fallback move in case time runs out
         alpha = float("-inf")
         beta = float("inf")
 
-        # Search two plies: our move and the opponent's reply
-        depth = 2
-
         for move in moves:
-            if time.perf_counter() >= deadline:
-                break
 
-            # Simulate the move without changing the original state
+            # Stop the entire iteration if time runs out
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            # Simulate the move on a copied state
             b, r = copy_state(board, reserves)
             execute_move(b, r, player, move)
 
-            try:
-                score = self.minimax(
-                    b, r, depth - 1,
-                    opponent, player,
-                    alpha, beta, deadline
-                )
-            except TimeoutError:
-                # Keep the best move from completed searches
-                break
+            # Evaluate the move using alpha-beta search
+            score = self.minimax(
+                b, r, depth - 1,
+                opponent, player,
+                alpha, beta, deadline
+            )
 
+            # Update the best move found at this depth
             if score > best_score:
                 best_score = score
                 best_move = move
 
+            # Update the root alpha value
             alpha = max(alpha, best_score)
 
-            # Stop searching if a winning move is found
+            # No better score is possible
             if score == 100000:
-                return best_move
+                return best_move, best_score
 
-        return best_move
+        return best_move, best_score
 
     def minimax(self, board, reserves, depth,
                 current_player, player,
