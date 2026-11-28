@@ -10,7 +10,6 @@ import time
 
 @register_agent("student_agent")
 class StudentAgent(Agent):
-    
     def __init__(self):
         super().__init__()
         self.name = "StudentAgent"
@@ -26,20 +25,17 @@ class StudentAgent(Agent):
         self.cache_hits = 0
         self.cache_limit = 50000
 
-        # Enable only during local experiments
         self.debug = False
-        # Precompute evaluation weights
         self.line_weights = (0, 5, 25, 120, 100000)
-        self.reserve_weights = (1, 2, 4)
+        self.reserve_weights = (1, 3, 8)
+        self.threat_bonus = 40
+        self.double_threat_bonus = 100
 
         # Precompute winning line coordinates
-        self.lines = [
-            tuple((int(r), int(c)) for r, c in line)
-            for line in LINES[WIN_LENGTH]
-        ]
+        self.lines = [tuple((int(r), int(c)) for r, c in line) for line in LINES[WIN_LENGTH]]
 
     def step(self, board, reserves, player, opponent):
-        # Leave a safety margin for the time limit
+        # Keep a margin below the 2-second limit.
         start = time.perf_counter()
         deadline = start + 1.8
 
@@ -50,10 +46,8 @@ class StudentAgent(Agent):
         self.completed_depth = 0
         self.cache_hits = 0
 
-        # Reset the cache for each turn
         self.transposition_table.clear()
 
-        # Generate all legal moves
         moves = get_valid_moves(board, reserves, player)
         self.generated_moves += len(moves)
 
@@ -65,24 +59,16 @@ class StudentAgent(Agent):
         depth = 1
 
         while time.perf_counter() < deadline:
-
-            # Search the previous best move first
-            ordered_moves = [best_move] + [
-                move for move in moves
-                if move is not best_move
-            ]
+            # Try the previous best move first.
+            ordered_moves = [best_move] + [move for move in moves if move is not best_move]
 
             try:
-                move, score = self.search_depth(
-                    board, reserves, player, opponent,
-                    ordered_moves, depth, deadline
-                )
-
+                move, score = self.search_depth(board, reserves, player, opponent, ordered_moves, depth, deadline)
             except TimeoutError:
-                # Discard the incomplete iteration
+                # Keep the last completed depth.
                 break
 
-            # Save the completed search result
+            # Only save completed iterations.
             best_move = move
             self.completed_depth = depth
 
@@ -108,11 +94,7 @@ class StudentAgent(Agent):
 
         return best_move
 
-
-    def search_depth(self, board, reserves, player,
-                     opponent, moves, depth, deadline):
-
-        # Initialize the root search
+    def search_depth(self, board, reserves, player, opponent, moves, depth, deadline):
         best_move = moves[0]
         best_score = float("-inf")
 
@@ -120,48 +102,33 @@ class StudentAgent(Agent):
         beta = float("inf")
 
         for move in moves:
-
-            # Stop the iteration if the time limit is reached
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            # Simulate the move on a copied state
+            # Simulate without changing the original state.
             b, r = copy_state(board, reserves)
             execute_move(b, r, player, move)
 
-            # Evaluate the move using alpha-beta search
-            score = self.minimax(
-                b, r, depth - 1,
-                opponent, player,
-                alpha, beta, deadline
-            )
+            score = self.minimax(b, r, depth - 1, opponent, player, alpha, beta, deadline)
 
-            # Update the best move at the current depth
             if score > best_score:
                 best_score = score
                 best_move = move
 
-            # Update the root alpha value
             alpha = max(alpha, best_score)
 
-            # Stop if no better score is possible
             if score == 100000:
                 return best_move, best_score
 
         return best_move, best_score
 
-    def order_moves(self, board, reserves, moves,
-                    current_player, player, deadline):
-
-        # Store moves with their estimated scores
+    def order_moves(self, board, reserves, moves, current_player, player, deadline):
         ranked_moves = []
 
         for move in moves:
-
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            # Simulate the move
             b, r = copy_state(board, reserves)
             execute_move(b, r, current_player, move)
 
@@ -170,31 +137,20 @@ class StudentAgent(Agent):
 
             if winner == player:
                 score = 100000
-
             elif winner == 3 - player:
                 score = -100000
-
             else:
-                # Estimate the quality of the resulting position
                 score = self.evaluate(b, r, player)
 
-            # Keep the simulated state to avoid copying it again
+            # Reuse the copied state during search.
             ranked_moves.append((score, b, r))
 
         # MAX prefers high scores, MIN prefers low scores
-        ranked_moves.sort(
-            key=lambda item: item[0],
-            reverse=(current_player == player)
-        )
+        ranked_moves.sort(key=lambda item: item[0], reverse=(current_player == player))
 
         return ranked_moves
 
-    
-    def minimax(self, board, reserves, depth,
-                current_player, player,
-                alpha, beta, deadline):
-
-        # Check the time limit
+    def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline):
         if time.perf_counter() >= deadline:
             raise TimeoutError
 
@@ -203,7 +159,6 @@ class StudentAgent(Agent):
         opponent = 3 - player
         last_mover = 3 - current_player
 
-        # Check terminal states
         winner = check_winner(board, last_mover)
 
         if winner == player:
@@ -212,46 +167,33 @@ class StudentAgent(Agent):
         if winner == opponent:
             return -100000
 
-        # Create a key using the complete game state
-        key = (
-            board.tobytes(),
-            reserves.tobytes(),
-            current_player,
-            depth
-        )
+        # Include covered pieces, reserves, turn and depth in the cache key.
+        key = (board.tobytes(), reserves.tobytes(), current_player, depth)
 
-        # Look for an existing search result
         entry = self.transposition_table.get(key)
 
         if entry is not None:
             cached_score, flag = entry
             self.cache_hits += 1
 
-            # Reuse an exact minimax value
             if flag == "EXACT":
                 return cached_score
 
-            # A cached lower bound can cause a cutoff
+            # Use cached bounds only when they cause a cutoff.
             if flag == "LOWERBOUND":
                 if cached_score >= beta:
                     self.cutoffs += 1
                     return cached_score
-
-            # A cached upper bound can cause a cutoff
             elif flag == "UPPERBOUND":
                 if cached_score <= alpha:
                     self.cutoffs += 1
                     return cached_score
 
-        # Save the original alpha-beta search window
+        # Keep the original bounds for the cache flag.
         original_alpha = alpha
         original_beta = beta
 
-        # Generate all legal moves
-        moves = get_valid_moves(
-            board, reserves, current_player
-        )
-
+        moves = get_valid_moves(board, reserves, current_player)
         self.generated_moves += len(moves)
 
         # A player with no legal moves loses
@@ -265,18 +207,13 @@ class StudentAgent(Agent):
             score = self.evaluate(board, reserves, player)
 
             if len(self.transposition_table) < self.cache_limit:
-                self.transposition_table[key] = (
-                    score, "EXACT"
-                )
+                self.transposition_table[key] = (score, "EXACT")
 
             return score
 
-        # Order moves at deeper internal nodes
+        # Order moves only at deeper nodes to limit overhead.
         if depth >= 2:
-            children = self.order_moves(
-                board, reserves, moves,
-                current_player, player, deadline
-            )
+            children = self.order_moves(board, reserves, moves, current_player, player, deadline)
         else:
             children = None
 
@@ -288,32 +225,21 @@ class StudentAgent(Agent):
             best_score = float("inf")
 
         for i in range(len(moves)):
-
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
             if children is not None:
                 # Reuse states generated during move ordering
                 _, b, r = children[i]
-
             else:
                 b, r = copy_state(board, reserves)
+                execute_move(b, r, current_player, moves[i])
 
-                execute_move(
-                    b, r, current_player, moves[i]
-                )
-
-            # Recursively search the child position
-            score = self.minimax(
-                b, r, depth - 1,
-                3 - current_player, player,
-                alpha, beta, deadline
-            )
+            score = self.minimax(b, r, depth - 1, 3 - current_player, player, alpha, beta, deadline)
 
             if maximizing:
                 best_score = max(best_score, score)
                 alpha = max(alpha, best_score)
-
             else:
                 best_score = min(best_score, score)
                 beta = min(beta, best_score)
@@ -323,37 +249,58 @@ class StudentAgent(Agent):
                 self.cutoffs += 1
                 break
 
-        # Determine the type of search result
+        # Classify the cached result using the original bounds.
         if best_score <= original_alpha:
             flag = "UPPERBOUND"
-
         elif best_score >= original_beta:
             flag = "LOWERBOUND"
-
         else:
             flag = "EXACT"
 
-        # Store the completed search result
         if len(self.transposition_table) < self.cache_limit:
-            self.transposition_table[key] = (
-                best_score, flag
-            )
+            self.transposition_table[key] = (best_score, flag)
 
         return best_score
 
-    
+    def can_complete_line(self, owners, sizes, reserves, line, target, player):
+        r, c = target
+        required_size = sizes[r][c]
+
+        # Check available reserve pieces first.
+        for size in range(3):
+            if size > required_size:
+                if reserves[player, size] > 0:
+                    return True
+
+        # Estimate whether a board piece can fill the target.
+        for sr in range(4):
+            for sc in range(4):
+                # Avoid breaking the same line.
+                if (sr, sc) in line:
+                    continue
+
+                if owners[sr][sc] != player:
+                    continue
+
+                if sizes[sr][sc] > required_size:
+                    return True
+
+        return False
+
     def evaluate(self, board, reserves, player):
-        # Extract visible piece information
         owners, sizes = top_view(board)
         opponent = 3 - player
 
-        # Convert arrays for repeated scalar access
+        # Use lists for repeated scalar access.
         owners = owners.tolist()
         sizes = sizes.tolist()
 
         score = 0
 
-        # Reuse precomputed line weights
+        # Count distinct threat targets, not duplicate lines.
+        my_threats = set()
+        opp_threats = set()
+
         line_weights = self.line_weights
 
         # 1. Line evaluation and position control
@@ -368,7 +315,7 @@ class StudentAgent(Agent):
                 owner = owners[r][c]
                 size = sizes[r][c]
 
-                # Ignore lines containing an obstacle
+                # Skip blocked lines.
                 if owner not in (0, 1, 2):
                     blocked = True
                     break
@@ -378,7 +325,6 @@ class StudentAgent(Agent):
 
                     if size == 2:
                         my_large += 1
-
                 elif owner == opponent:
                     opp_count += 1
 
@@ -388,45 +334,58 @@ class StudentAgent(Agent):
             if blocked:
                 continue
 
-            # Reward our potential winning lines
             if opp_count == 0:
                 score += line_weights[my_count]
-
             elif opp_large == 0:
                 score += 0.25 * line_weights[my_count]
 
-            # Penalize the opponent's potential winning lines
             if my_count == 0:
                 score -= line_weights[opp_count]
-
             elif my_large == 0:
                 score -= 0.25 * line_weights[opp_count]
 
-            # Reward control of multiple winning lines
+            # Reward control of multiple valid lines
             score += my_count - opp_count
 
-        # 2. Piece strength
+            # 2. Detect potential winning threats
+            if my_count == WIN_LENGTH - 1:
+                for r, c in line:
+                    if owners[r][c] != player:
+                        if self.can_complete_line(owners, sizes, reserves, line, (r, c), player):
+                            my_threats.add((r, c))
+
+            if opp_count == WIN_LENGTH - 1:
+                for r, c in line:
+                    if owners[r][c] != opponent:
+                        if self.can_complete_line(owners, sizes, reserves, line, (r, c), opponent):
+                            opp_threats.add((r, c))
+
+        # 3. Reward immediate and multiple threats
+        score += self.threat_bonus * (len(my_threats) - len(opp_threats))
+
+        if len(my_threats) >= 2:
+            score += self.double_threat_bonus
+
+        if len(opp_threats) >= 2:
+            score -= self.double_threat_bonus
+
+        # 4. Piece strength
         piece_score = 0
 
         for owner_row, size_row in zip(owners, sizes):
             for owner, size in zip(owner_row, size_row):
-
                 if owner == player:
                     piece_score += size + 1
-
                 elif owner == opponent:
                     piece_score -= size + 1
 
         score += 2 * piece_score
 
-        # 3. Reserve evaluation
+        # 5. Reserve management
         reserve_score = 0
 
         for size, weight in enumerate(self.reserve_weights):
-            reserve_score += weight * (
-                int(reserves[player, size])
-                - int(reserves[opponent, size])
-            )
+            reserve_score += weight * (int(reserves[player, size]) - int(reserves[opponent, size]))
 
         score += 0.5 * reserve_score
 
