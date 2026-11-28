@@ -21,12 +21,16 @@ class StudentAgent(Agent):
         self.generated_moves = 0
         self.completed_depth = 0
 
-        # Enable only when collecting experimental results
+        # Transposition table
+        self.transposition_table = {}
+        self.cache_hits = 0
+        self.cache_limit = 50000
+
+        # Enable only during local experiments
         self.debug = False
 
-    
     def step(self, board, reserves, player, opponent):
-        # Leave a safety margin for the 2-second time limit
+        # Leave a safety margin for the time limit
         start = time.perf_counter()
         deadline = start + 1.8
 
@@ -35,6 +39,10 @@ class StudentAgent(Agent):
         self.cutoffs = 0
         self.generated_moves = 0
         self.completed_depth = 0
+        self.cache_hits = 0
+
+        # Reset the cache for each turn
+        self.transposition_table.clear()
 
         # Generate all legal moves
         moves = get_valid_moves(board, reserves, player)
@@ -62,21 +70,20 @@ class StudentAgent(Agent):
                 )
 
             except TimeoutError:
-                # Discard the incomplete search
+                # Discard the incomplete iteration
                 break
 
-            # Save the result of the completed iteration
+            # Save the completed search result
             best_move = move
             self.completed_depth = depth
 
-            # Stop if a guaranteed win is found
+            # Stop if a forced win is found
             if score == 100000:
                 break
 
-            # Search one ply deeper
             depth += 1
 
-        # Display statistics during local experiments
+        # Display statistics for local experiments
         if self.debug:
             elapsed = time.perf_counter() - start
 
@@ -85,6 +92,8 @@ class StudentAgent(Agent):
                 f"Nodes: {self.nodes} | "
                 f"Cutoffs: {self.cutoffs} | "
                 f"Generated moves: {self.generated_moves} | "
+                f"Cache hits: {self.cache_hits} | "
+                f"Cache size: {len(self.transposition_table)} | "
                 f"Time: {elapsed:.3f}s"
             )
 
@@ -171,6 +180,7 @@ class StudentAgent(Agent):
 
         return ranked_moves
 
+    
     def minimax(self, board, reserves, depth,
                 current_player, player,
                 alpha, beta, deadline):
@@ -179,13 +189,12 @@ class StudentAgent(Agent):
         if time.perf_counter() >= deadline:
             raise TimeoutError
 
-        # Count visited search nodes
         self.nodes += 1
 
         opponent = 3 - player
         last_mover = 3 - current_player
 
-        # Check terminal states, including the uncovering rule
+        # Check terminal states
         winner = check_winner(board, last_mover)
 
         if winner == player:
@@ -194,7 +203,42 @@ class StudentAgent(Agent):
         if winner == opponent:
             return -100000
 
-        # Generate legal moves
+        # Create a key using the complete game state
+        key = (
+            board.tobytes(),
+            reserves.tobytes(),
+            current_player,
+            depth
+        )
+
+        # Look for an existing search result
+        entry = self.transposition_table.get(key)
+
+        if entry is not None:
+            cached_score, flag = entry
+            self.cache_hits += 1
+
+            # Reuse an exact minimax value
+            if flag == "EXACT":
+                return cached_score
+
+            # A cached lower bound can cause a cutoff
+            if flag == "LOWERBOUND":
+                if cached_score >= beta:
+                    self.cutoffs += 1
+                    return cached_score
+
+            # A cached upper bound can cause a cutoff
+            elif flag == "UPPERBOUND":
+                if cached_score <= alpha:
+                    self.cutoffs += 1
+                    return cached_score
+
+        # Save the original alpha-beta search window
+        original_alpha = alpha
+        original_beta = beta
+
+        # Generate all legal moves
         moves = get_valid_moves(
             board, reserves, current_player
         )
@@ -207,12 +251,18 @@ class StudentAgent(Agent):
                 return -100000
             return 100000
 
-        # Evaluate non-terminal leaf nodes
+        # Evaluate and cache non-terminal leaf nodes
         if depth == 0:
-            return self.evaluate(board, reserves, player)
+            score = self.evaluate(board, reserves, player)
 
-        # Order moves only at deeper internal nodes
-        # to avoid excessive evaluation overhead
+            if len(self.transposition_table) < self.cache_limit:
+                self.transposition_table[key] = (
+                    score, "EXACT"
+                )
+
+            return score
+
+        # Order moves at deeper internal nodes
         if depth >= 2:
             children = self.order_moves(
                 board, reserves, moves,
@@ -221,7 +271,6 @@ class StudentAgent(Agent):
         else:
             children = None
 
-        # MAX or MIN depending on whose turn it is
         maximizing = current_player == player
 
         if maximizing:
@@ -235,18 +284,17 @@ class StudentAgent(Agent):
                 raise TimeoutError
 
             if children is not None:
-                # Reuse the state generated during move ordering
+                # Reuse states generated during move ordering
                 _, b, r = children[i]
 
             else:
-                # Generate the state only when needed
                 b, r = copy_state(board, reserves)
 
                 execute_move(
                     b, r, current_player, moves[i]
                 )
 
-            # Recursively search the next position
+            # Recursively search the child position
             score = self.minimax(
                 b, r, depth - 1,
                 3 - current_player, player,
@@ -254,19 +302,33 @@ class StudentAgent(Agent):
             )
 
             if maximizing:
-                # MAX chooses the highest score
                 best_score = max(best_score, score)
                 alpha = max(alpha, best_score)
 
             else:
-                # MIN chooses the lowest score
                 best_score = min(best_score, score)
                 beta = min(beta, best_score)
 
-            # Alpha-beta cutoff
+            # Alpha-beta pruning
             if alpha >= beta:
                 self.cutoffs += 1
                 break
+
+        # Determine the type of search result
+        if best_score <= original_alpha:
+            flag = "UPPERBOUND"
+
+        elif best_score >= original_beta:
+            flag = "LOWERBOUND"
+
+        else:
+            flag = "EXACT"
+
+        # Store the completed search result
+        if len(self.transposition_table) < self.cache_limit:
+            self.transposition_table[key] = (
+                best_score, flag
+            )
 
         return best_score
 
