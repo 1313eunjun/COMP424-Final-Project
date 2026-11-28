@@ -1,0 +1,357 @@
+"""Student agent: edit ONLY this file."""
+from agents.agent import Agent
+from store import register_agent
+from helpers import (Move, get_valid_moves, execute_move, check_winner,
+                     check_endgame, random_move, copy_state, top_view, LINES)
+from constants import *
+import numpy as np
+import time
+
+
+@register_agent("student_agent")
+class StudentAgent(Agent):
+    
+    def __init__(self):
+        super().__init__()
+        self.name = "StudentAgent"
+
+        # Search statistics
+        self.nodes = 0
+        self.cutoffs = 0
+        self.generated_moves = 0
+        self.completed_depth = 0
+
+        # Enable only when collecting experimental results
+        self.debug = False
+
+    
+    def step(self, board, reserves, player, opponent):
+        # Leave a safety margin for the 2-second time limit
+        start = time.perf_counter()
+        deadline = start + 1.8
+
+        # Reset statistics for the current turn
+        self.nodes = 0
+        self.cutoffs = 0
+        self.generated_moves = 0
+        self.completed_depth = 0
+
+        # Generate all legal moves
+        moves = get_valid_moves(board, reserves, player)
+        self.generated_moves += len(moves)
+
+        if not moves:
+            return None
+
+        # Keep a legal fallback move
+        best_move = moves[0]
+        depth = 1
+
+        while time.perf_counter() < deadline:
+
+            # Search the previous best move first
+            ordered_moves = [best_move] + [
+                move for move in moves
+                if move is not best_move
+            ]
+
+            try:
+                move, score = self.search_depth(
+                    board, reserves, player, opponent,
+                    ordered_moves, depth, deadline
+                )
+
+            except TimeoutError:
+                # Discard the incomplete search
+                break
+
+            # Save the result of the completed iteration
+            best_move = move
+            self.completed_depth = depth
+
+            # Stop if a guaranteed win is found
+            if score == 100000:
+                break
+
+            # Search one ply deeper
+            depth += 1
+
+        # Display statistics during local experiments
+        if self.debug:
+            elapsed = time.perf_counter() - start
+
+            print(
+                f"Depth: {self.completed_depth} | "
+                f"Nodes: {self.nodes} | "
+                f"Cutoffs: {self.cutoffs} | "
+                f"Generated moves: {self.generated_moves} | "
+                f"Time: {elapsed:.3f}s"
+            )
+
+        return best_move
+
+
+    def search_depth(self, board, reserves, player,
+                     opponent, moves, depth, deadline):
+
+        # Initialize the root search
+        best_move = moves[0]
+        best_score = float("-inf")
+
+        alpha = float("-inf")
+        beta = float("inf")
+
+        for move in moves:
+
+            # Stop the iteration if the time limit is reached
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            # Simulate the move on a copied state
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, player, move)
+
+            # Evaluate the move using alpha-beta search
+            score = self.minimax(
+                b, r, depth - 1,
+                opponent, player,
+                alpha, beta, deadline
+            )
+
+            # Update the best move at the current depth
+            if score > best_score:
+                best_score = score
+                best_move = move
+
+            # Update the root alpha value
+            alpha = max(alpha, best_score)
+
+            # Stop if no better score is possible
+            if score == 100000:
+                return best_move, best_score
+
+        return best_move, best_score
+
+    def order_moves(self, board, reserves, moves,
+                    current_player, player, deadline):
+
+        # Store moves with their estimated scores
+        ranked_moves = []
+
+        for move in moves:
+
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            # Simulate the move
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, current_player, move)
+
+            # Prioritize terminal states
+            winner = check_winner(b, current_player)
+
+            if winner == player:
+                score = 100000
+
+            elif winner == 3 - player:
+                score = -100000
+
+            else:
+                # Estimate the quality of the resulting position
+                score = self.evaluate(b, r, player)
+
+            # Keep the simulated state to avoid copying it again
+            ranked_moves.append((score, b, r))
+
+        # MAX prefers high scores, MIN prefers low scores
+        ranked_moves.sort(
+            key=lambda item: item[0],
+            reverse=(current_player == player)
+        )
+
+        return ranked_moves
+
+    def minimax(self, board, reserves, depth,
+                current_player, player,
+                alpha, beta, deadline):
+
+        # Check the time limit
+        if time.perf_counter() >= deadline:
+            raise TimeoutError
+
+        # Count visited search nodes
+        self.nodes += 1
+
+        opponent = 3 - player
+        last_mover = 3 - current_player
+
+        # Check terminal states, including the uncovering rule
+        winner = check_winner(board, last_mover)
+
+        if winner == player:
+            return 100000
+
+        if winner == opponent:
+            return -100000
+
+        # Generate legal moves
+        moves = get_valid_moves(
+            board, reserves, current_player
+        )
+
+        self.generated_moves += len(moves)
+
+        # A player with no legal moves loses
+        if not moves:
+            if current_player == player:
+                return -100000
+            return 100000
+
+        # Evaluate non-terminal leaf nodes
+        if depth == 0:
+            return self.evaluate(board, reserves, player)
+
+        # Order moves only at deeper internal nodes
+        # to avoid excessive evaluation overhead
+        if depth >= 2:
+            children = self.order_moves(
+                board, reserves, moves,
+                current_player, player, deadline
+            )
+        else:
+            children = None
+
+        # MAX or MIN depending on whose turn it is
+        maximizing = current_player == player
+
+        if maximizing:
+            best_score = float("-inf")
+        else:
+            best_score = float("inf")
+
+        for i in range(len(moves)):
+
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            if children is not None:
+                # Reuse the state generated during move ordering
+                _, b, r = children[i]
+
+            else:
+                # Generate the state only when needed
+                b, r = copy_state(board, reserves)
+
+                execute_move(
+                    b, r, current_player, moves[i]
+                )
+
+            # Recursively search the next position
+            score = self.minimax(
+                b, r, depth - 1,
+                3 - current_player, player,
+                alpha, beta, deadline
+            )
+
+            if maximizing:
+                # MAX chooses the highest score
+                best_score = max(best_score, score)
+                alpha = max(alpha, best_score)
+
+            else:
+                # MIN chooses the lowest score
+                best_score = min(best_score, score)
+                beta = min(beta, best_score)
+
+            # Alpha-beta cutoff
+            if alpha >= beta:
+                self.cutoffs += 1
+                break
+
+        return best_score
+
+    def evaluate(self, board, reserves, player):
+        # Extract the owner and size of each visible top piece
+        owners, sizes = top_view(board)
+        opponent = 3 - player
+
+        score = 0
+
+        # 1. Line evaluation
+        line_weights = [0, 5, 25, 120, 100000]
+
+        for line in LINES[WIN_LENGTH]:
+            cells = [(int(r), int(c)) for r, c in line]
+
+            # Skip lines containing an obstacle
+            if any(owners[r, c] not in (0, 1, 2)
+                   for r, c in cells):
+                continue
+
+            # Count visible pieces and large pieces in each line
+            my_count = 0
+            opp_count = 0
+            my_large = 0
+            opp_large = 0
+
+            for r, c in cells:
+                if owners[r, c] == player:
+                    my_count += 1
+
+                    if sizes[r, c] == 2:
+                        my_large += 1
+
+                elif owners[r, c] == opponent:
+                    opp_count += 1
+
+                    if sizes[r, c] == 2:
+                        opp_large += 1
+
+            # Reward open lines with no opponent pieces
+            if opp_count == 0:
+                score += line_weights[my_count]
+
+            # Give partial credit to lines with coverable opponents
+            elif opp_large == 0:
+                score += 0.25 * line_weights[my_count]
+
+            # Evaluate opponent's potential winning line
+            if my_count == 0:
+                score -= line_weights[opp_count]
+
+            # Apply a smaller penalty to partially blocked lines
+            elif my_large == 0:
+                score -= 0.25 * line_weights[opp_count]
+
+            # 2. Position control
+            score += my_count
+            score -= opp_count
+
+        # 3. Piece strength
+        # Small = 1, Medium = 2, Large = 3
+        # Larger pieces are harder to cover
+        my_piece_score = np.sum(
+            (sizes + 1)[owners == player]
+        )
+
+        opp_piece_score = np.sum(
+            (sizes + 1)[owners == opponent]
+        )
+
+        score += 2 * (my_piece_score - opp_piece_score)
+
+        # 4. Reserve evaluation
+        # Remaining large pieces provide more flexibility
+        reserve_weights = np.array([1, 2, 4])
+
+        my_reserve = np.sum(
+            reserves[player] * reserve_weights
+        )
+
+        opp_reserve = np.sum(
+            reserves[opponent] * reserve_weights
+        )
+
+        score += 0.5 * (my_reserve - opp_reserve)
+
+        return float(score)

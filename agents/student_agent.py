@@ -10,9 +10,19 @@ import time
 
 @register_agent("student_agent")
 class StudentAgent(Agent):
+    
     def __init__(self):
         super().__init__()
         self.name = "StudentAgent"
+
+        # Search statistics
+        self.nodes = 0
+        self.cutoffs = 0
+        self.generated_moves = 0
+        self.completed_depth = 0
+
+        # Enable only when collecting experimental results
+        self.debug = False
 
     
     def step(self, board, reserves, player, opponent):
@@ -20,32 +30,44 @@ class StudentAgent(Agent):
         start = time.perf_counter()
         deadline = start + 1.8
 
+        # Reset statistics for the current turn
+        self.nodes = 0
+        self.cutoffs = 0
+        self.generated_moves = 0
+        self.completed_depth = 0
+
         # Generate all legal moves
         moves = get_valid_moves(board, reserves, player)
+        self.generated_moves += len(moves)
 
         if not moves:
             return None
 
         # Keep a legal fallback move
         best_move = moves[0]
-
-        # Start searching from depth 1
         depth = 1
 
         while time.perf_counter() < deadline:
 
+            # Search the previous best move first
+            ordered_moves = [best_move] + [
+                move for move in moves
+                if move is not best_move
+            ]
+
             try:
                 move, score = self.search_depth(
                     board, reserves, player, opponent,
-                    moves, depth, deadline
+                    ordered_moves, depth, deadline
                 )
 
             except TimeoutError:
                 # Discard the incomplete search
                 break
 
-            # Update only after completing the entire depth
+            # Save the result of the completed iteration
             best_move = move
+            self.completed_depth = depth
 
             # Stop if a guaranteed win is found
             if score == 100000:
@@ -54,14 +76,25 @@ class StudentAgent(Agent):
             # Search one ply deeper
             depth += 1
 
-        # Return the best move from the last completed depth
+        # Display statistics during local experiments
+        if self.debug:
+            elapsed = time.perf_counter() - start
+
+            print(
+                f"Depth: {self.completed_depth} | "
+                f"Nodes: {self.nodes} | "
+                f"Cutoffs: {self.cutoffs} | "
+                f"Generated moves: {self.generated_moves} | "
+                f"Time: {elapsed:.3f}s"
+            )
+
         return best_move
 
 
     def search_depth(self, board, reserves, player,
                      opponent, moves, depth, deadline):
 
-        # Initialize the best move and alpha-beta bounds
+        # Initialize the root search
         best_move = moves[0]
         best_score = float("-inf")
 
@@ -70,7 +103,7 @@ class StudentAgent(Agent):
 
         for move in moves:
 
-            # Stop the entire iteration if time runs out
+            # Stop the iteration if the time limit is reached
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
@@ -85,7 +118,7 @@ class StudentAgent(Agent):
                 alpha, beta, deadline
             )
 
-            # Update the best move found at this depth
+            # Update the best move at the current depth
             if score > best_score:
                 best_score = score
                 best_move = move
@@ -93,19 +126,61 @@ class StudentAgent(Agent):
             # Update the root alpha value
             alpha = max(alpha, best_score)
 
-            # No better score is possible
+            # Stop if no better score is possible
             if score == 100000:
                 return best_move, best_score
 
         return best_move, best_score
 
+    def order_moves(self, board, reserves, moves,
+                    current_player, player, deadline):
+
+        # Store moves with their estimated scores
+        ranked_moves = []
+
+        for move in moves:
+
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            # Simulate the move
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, current_player, move)
+
+            # Prioritize terminal states
+            winner = check_winner(b, current_player)
+
+            if winner == player:
+                score = 100000
+
+            elif winner == 3 - player:
+                score = -100000
+
+            else:
+                # Estimate the quality of the resulting position
+                score = self.evaluate(b, r, player)
+
+            # Keep the simulated state to avoid copying it again
+            ranked_moves.append((score, b, r))
+
+        # MAX prefers high scores, MIN prefers low scores
+        ranked_moves.sort(
+            key=lambda item: item[0],
+            reverse=(current_player == player)
+        )
+
+        return ranked_moves
+
     def minimax(self, board, reserves, depth,
                 current_player, player,
                 alpha, beta, deadline):
 
-        # Check the time limit during recursive search
+        # Check the time limit
         if time.perf_counter() >= deadline:
             raise TimeoutError
+
+        # Count visited search nodes
+        self.nodes += 1
 
         opponent = 3 - player
         last_mover = 3 - current_player
@@ -119,10 +194,12 @@ class StudentAgent(Agent):
         if winner == opponent:
             return -100000
 
-        # Generate legal moves for the player whose turn it is
+        # Generate legal moves
         moves = get_valid_moves(
             board, reserves, current_player
         )
+
+        self.generated_moves += len(moves)
 
         # A player with no legal moves loses
         if not moves:
@@ -130,57 +207,68 @@ class StudentAgent(Agent):
                 return -100000
             return 100000
 
-        # Evaluate non-terminal states at the depth limit
+        # Evaluate non-terminal leaf nodes
         if depth == 0:
             return self.evaluate(board, reserves, player)
 
-        # MAX player
-        if current_player == player:
+        # Order moves only at deeper internal nodes
+        # to avoid excessive evaluation overhead
+        if depth >= 2:
+            children = self.order_moves(
+                board, reserves, moves,
+                current_player, player, deadline
+            )
+        else:
+            children = None
+
+        # MAX or MIN depending on whose turn it is
+        maximizing = current_player == player
+
+        if maximizing:
             best_score = float("-inf")
-
-            for move in moves:
-                b, r = copy_state(board, reserves)
-                execute_move(b, r, current_player, move)
-
-                score = self.minimax(
-                    b, r, depth - 1,
-                    3 - current_player, player,
-                    alpha, beta, deadline
-                )
-
-                best_score = max(best_score, score)
-                # Update the lower bound for MAX
-                alpha = max(alpha, best_score)
-
-                # Prune branches that cannot improve the result
-                if alpha >= beta:
-                    break
-
-            return best_score
-
-        # MIN player
         else:
             best_score = float("inf")
 
-            for move in moves:
-                b, r = copy_state(board, reserves)
-                execute_move(b, r, current_player, move)
+        for i in range(len(moves)):
 
-                score = self.minimax(
-                    b, r, depth - 1,
-                    3 - current_player, player,
-                    alpha, beta, deadline
+            if time.perf_counter() >= deadline:
+                raise TimeoutError
+
+            if children is not None:
+                # Reuse the state generated during move ordering
+                _, b, r = children[i]
+
+            else:
+                # Generate the state only when needed
+                b, r = copy_state(board, reserves)
+
+                execute_move(
+                    b, r, current_player, moves[i]
                 )
 
+            # Recursively search the next position
+            score = self.minimax(
+                b, r, depth - 1,
+                3 - current_player, player,
+                alpha, beta, deadline
+            )
+
+            if maximizing:
+                # MAX chooses the highest score
+                best_score = max(best_score, score)
+                alpha = max(alpha, best_score)
+
+            else:
+                # MIN chooses the lowest score
                 best_score = min(best_score, score)
-                # Update the upper bound for MIN
                 beta = min(beta, best_score)
 
-                # Prune branches that cannot improve the result
-                if alpha >= beta:
-                    break
+            # Alpha-beta cutoff
+            if alpha >= beta:
+                self.cutoffs += 1
+                break
 
-            return best_score
+        return best_score
 
     def evaluate(self, board, reserves, player):
         # Extract the owner and size of each visible top piece
