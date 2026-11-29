@@ -38,13 +38,11 @@ class StudentAgent(Agent):
         start = time.perf_counter()
         deadline = start + 1.6
 
-        # Reset statistics for the current turn
         self.nodes = 0
         self.cutoffs = 0
         self.generated_moves = 0
         self.completed_depth = 0
         self.cache_hits = 0
-
         self.transposition_table.clear()
 
         moves = get_valid_moves(board, reserves, player)
@@ -53,26 +51,24 @@ class StudentAgent(Agent):
         if not moves:
             return None
 
-        # Keep a legal fallback move
         best_move = moves[0]
         depth = 1
 
         while time.perf_counter() < deadline:
-            # Try the previous best move first.
-            ordered_moves = [best_move] + [move for move in moves if move is not best_move]
-
             try:
-                move, score = self.search_depth(board, reserves, player, opponent, ordered_moves, depth, deadline)
+                move, score, ordered_moves = self.search_depth(board, reserves, player, opponent, moves, depth, deadline)
             except TimeoutError:
-                # Keep the last completed depth.
+                # Keep the last completed search result.
                 break
 
-            # Only save completed iterations.
             best_move = move
             self.completed_depth = depth
 
-            # Stop if a forced win is found
-            if score == 100000:
+            # Reuse the move ranking from the previous depth.
+            moves = ordered_moves
+
+            # Stop when a forced win is found.
+            if score >= 99000:
                 break
 
             depth += 1
@@ -85,16 +81,17 @@ class StudentAgent(Agent):
 
         alpha = float("-inf")
         beta = float("inf")
+        ranked_moves = []
 
         for move in moves:
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            # Simulate without changing the original state.
             b, r = copy_state(board, reserves)
             execute_move(b, r, player, move)
 
-            score = self.minimax(b, r, depth - 1, opponent, player, alpha, beta, deadline)
+            score = self.minimax(b, r, depth - 1, opponent, player, alpha, beta, deadline, 1)
+            ranked_moves.append((score, move))
 
             if score > best_score:
                 best_score = score
@@ -102,10 +99,17 @@ class StudentAgent(Agent):
 
             alpha = max(alpha, best_score)
 
-            if score == 100000:
-                return best_move, best_score
+            # An immediate win cannot be improved.
+            if score == 99999:
+                return best_move, best_score, moves
 
-        return best_move, best_score
+        # Use the previous search scores to order the next iteration.
+        ranked_moves.sort(key=lambda item: item[0], reverse=True)
+
+        ordered_moves = [best_move]
+        ordered_moves += [move for _, move in ranked_moves if move is not best_move]
+
+        return best_move, best_score, ordered_moves
 
     def order_moves(self, board, reserves, moves, current_player, player, deadline):
         ranked_moves = []
@@ -169,7 +173,7 @@ class StudentAgent(Agent):
 
         return False
 
-    def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline):
+    def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline, ply):
         if time.perf_counter() >= deadline:
             raise TimeoutError
 
@@ -180,14 +184,15 @@ class StudentAgent(Agent):
 
         winner = check_winner(board, last_mover)
 
+        # Prefer faster wins and delay unavoidable losses.
         if winner == player:
-            return 100000
+            return 100000 - ply
 
         if winner == opponent:
-            return -100000
+            return -100000 + ply
 
-        # Include the full board, reserves, turn and depth.
-        key = (board.tobytes(), reserves.tobytes(), current_player, depth)
+        # Include ply because terminal scores depend on distance.
+        key = (board.tobytes(), reserves.tobytes(), current_player, depth, ply)
         entry = self.transposition_table.get(key)
 
         if entry is not None:
@@ -214,24 +219,26 @@ class StudentAgent(Agent):
         if depth == 0:
             if not self.has_valid_move(board, reserves, current_player):
                 if current_player == player:
-                    return -100000
-                return 100000
+                    return -100000 + ply
+                return 100000 - ply
 
             score = self.evaluate(board, reserves, player)
+
+            # Keep heuristic scores below terminal scores.
+            score = max(-98000, min(98000, score))
 
             if len(self.transposition_table) < self.cache_limit:
                 self.transposition_table[key] = (score, "EXACT")
 
             return score
 
-        # Generate moves only when deeper search is needed.
         moves = get_valid_moves(board, reserves, current_player)
         self.generated_moves += len(moves)
 
         if not moves:
             if current_player == player:
-                return -100000
-            return 100000
+                return -100000 + ply
+            return 100000 - ply
 
         # Order moves at deeper nodes to improve pruning.
         if depth >= 2:
@@ -256,7 +263,7 @@ class StudentAgent(Agent):
                 b, r = copy_state(board, reserves)
                 execute_move(b, r, current_player, moves[i])
 
-            score = self.minimax(b, r, depth - 1, 3 - current_player, player, alpha, beta, deadline)
+            score = self.minimax(b, r, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
 
             if maximizing:
                 best_score = max(best_score, score)
@@ -270,7 +277,6 @@ class StudentAgent(Agent):
                 self.cutoffs += 1
                 break
 
-        # Store the result with the correct bound.
         if best_score <= original_alpha:
             flag = "UPPERBOUND"
         elif best_score >= original_beta:
