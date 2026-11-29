@@ -25,7 +25,6 @@ class StudentAgent(Agent):
         self.cache_hits = 0
         self.cache_limit = 50000
 
-        self.debug = False
         self.line_weights = (0, 5, 25, 120, 100000)
         self.reserve_weights = (1, 3, 8)
         self.threat_bonus = 40
@@ -35,9 +34,9 @@ class StudentAgent(Agent):
         self.lines = [tuple((int(r), int(c)) for r, c in line) for line in LINES[WIN_LENGTH]]
 
     def step(self, board, reserves, player, opponent):
-        # Keep a margin below the 2-second limit.
+        # Leave enough time for tournament execution.
         start = time.perf_counter()
-        deadline = start + 1.8
+        deadline = start + 1.6
 
         # Reset statistics for the current turn
         self.nodes = 0
@@ -77,20 +76,6 @@ class StudentAgent(Agent):
                 break
 
             depth += 1
-
-        # Display statistics for local experiments
-        if self.debug:
-            elapsed = time.perf_counter() - start
-
-            print(
-                f"Depth: {self.completed_depth} | "
-                f"Nodes: {self.nodes} | "
-                f"Cutoffs: {self.cutoffs} | "
-                f"Generated moves: {self.generated_moves} | "
-                f"Cache hits: {self.cache_hits} | "
-                f"Cache size: {len(self.transposition_table)} | "
-                f"Time: {elapsed:.3f}s"
-            )
 
         return best_move
 
@@ -271,6 +256,10 @@ class StudentAgent(Agent):
             if size > required_size:
                 if reserves[player, size] > 0:
                     return True
+
+        # Skip board movement when it is disabled.
+        if not ALLOW_MOVES:
+            return False
 
         # Estimate whether a board piece can fill the target.
         for sr in range(4):
