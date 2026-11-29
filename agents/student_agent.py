@@ -135,6 +135,40 @@ class StudentAgent(Agent):
 
         return ranked_moves
 
+    def has_valid_move(self, board, reserves, player):
+        owners, sizes = top_view(board)
+        owners = owners.tolist()
+        sizes = sizes.tolist()
+
+        min_size = 3
+
+        # Find the smallest available destination.
+        for r in range(4):
+            for c in range(4):
+                if owners[r][c] == OBSTACLE:
+                    continue
+
+                if owners[r][c] == EMPTY:
+                    min_size = -1
+                else:
+                    min_size = min(min_size, sizes[r][c])
+
+        # Check whether a reserve piece can be placed.
+        for size in range(3):
+            if reserves[player, size] > 0 and size > min_size:
+                return True
+
+        if not ALLOW_MOVES:
+            return False
+
+        # Check whether a board piece can be moved.
+        for r in range(4):
+            for c in range(4):
+                if owners[r][c] == player and sizes[r][c] > min_size:
+                    return True
+
+        return False
+
     def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline):
         if time.perf_counter() >= deadline:
             raise TimeoutError
@@ -152,9 +186,8 @@ class StudentAgent(Agent):
         if winner == opponent:
             return -100000
 
-        # Include covered pieces, reserves, turn and depth in the cache key.
+        # Include the full board, reserves, turn and depth.
         key = (board.tobytes(), reserves.tobytes(), current_player, depth)
-
         entry = self.transposition_table.get(key)
 
         if entry is not None:
@@ -164,31 +197,26 @@ class StudentAgent(Agent):
             if flag == "EXACT":
                 return cached_score
 
-            # Use cached bounds only when they cause a cutoff.
             if flag == "LOWERBOUND":
                 if cached_score >= beta:
                     self.cutoffs += 1
                     return cached_score
+
             elif flag == "UPPERBOUND":
                 if cached_score <= alpha:
                     self.cutoffs += 1
                     return cached_score
 
-        # Keep the original bounds for the cache flag.
         original_alpha = alpha
         original_beta = beta
 
-        moves = get_valid_moves(board, reserves, current_player)
-        self.generated_moves += len(moves)
-
-        # A player with no legal moves loses
-        if not moves:
-            if current_player == player:
-                return -100000
-            return 100000
-
-        # Evaluate and cache non-terminal leaf nodes
+        # Avoid generating all moves at leaf nodes.
         if depth == 0:
+            if not self.has_valid_move(board, reserves, current_player):
+                if current_player == player:
+                    return -100000
+                return 100000
+
             score = self.evaluate(board, reserves, player)
 
             if len(self.transposition_table) < self.cache_limit:
@@ -196,7 +224,16 @@ class StudentAgent(Agent):
 
             return score
 
-        # Order moves only at deeper nodes to limit overhead.
+        # Generate moves only when deeper search is needed.
+        moves = get_valid_moves(board, reserves, current_player)
+        self.generated_moves += len(moves)
+
+        if not moves:
+            if current_player == player:
+                return -100000
+            return 100000
+
+        # Order moves at deeper nodes to improve pruning.
         if depth >= 2:
             children = self.order_moves(board, reserves, moves, current_player, player, deadline)
         else:
@@ -214,7 +251,6 @@ class StudentAgent(Agent):
                 raise TimeoutError
 
             if children is not None:
-                # Reuse states generated during move ordering
                 _, b, r = children[i]
             else:
                 b, r = copy_state(board, reserves)
@@ -234,7 +270,7 @@ class StudentAgent(Agent):
                 self.cutoffs += 1
                 break
 
-        # Classify the cached result using the original bounds.
+        # Store the result with the correct bound.
         if best_score <= original_alpha:
             flag = "UPPERBOUND"
         elif best_score >= original_beta:
