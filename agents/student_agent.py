@@ -36,7 +36,7 @@ class StudentAgent(Agent):
     def step(self, board, reserves, player, opponent):
         # Leave enough time for tournament execution.
         start = time.perf_counter()
-        deadline = start + 1.6
+        deadline = start + 1.4
 
         self.nodes = 0
         self.cutoffs = 0
@@ -57,7 +57,7 @@ class StudentAgent(Agent):
         while time.perf_counter() < deadline:
             try:
                 move, score, ordered_moves = self.search_depth(board, reserves, player, opponent, moves, depth, deadline)
-            except TimeoutError:
+            except Exception:
                 # Keep the last completed search result.
                 break
 
@@ -70,7 +70,8 @@ class StudentAgent(Agent):
             # Stop when a forced win is found.
             if score >= 99000:
                 break
-
+            if time.perf_counter() > deadline - 0.15:
+                break           
             depth += 1
 
         return best_move
