@@ -70,7 +70,7 @@ class StudentAgent(Agent):
             # Stop when a forced win is found.
             if score >= 99000:
                 break
-            
+
             depth += 1
 
         return best_move
@@ -87,11 +87,10 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            self.make_move(board, reserves, player, move)
-            try:
-                score = self.minimax(board, reserves, depth - 1, opponent, player, alpha, beta, deadline, 1)
-            finally:
-                self.undo_move(board, reserves, player, move)
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, player, move)
+
+            score = self.minimax(b, r, depth - 1, opponent, player, alpha, beta, deadline, 1)
             ranked_moves.append((score, move))
 
             if score > best_score:
@@ -119,26 +118,26 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            # Try the move, score the result, then take it back.
-            self.make_move(board, reserves, current_player, move)
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, current_player, move)
 
-            try:
-                winner = check_winner(board, current_player)
+            # Prioritize terminal states
+            winner = check_winner(b, current_player)
 
-                if winner == player:
-                    score = 100000
-                elif winner == 3 - player:
-                    score = -100000
-                else:
-                    score = self.evaluate(board, reserves, player)
-            finally:
-                self.undo_move(board, reserves, current_player, move)
-            ranked_moves.append((score, move))
+            if winner == player:
+                score = 100000
+            elif winner == 3 - player:
+                score = -100000
+            else:
+                score = self.evaluate(b, r, player)
+
+            # Reuse the copied state during search.
+            ranked_moves.append((score, b, r))
 
         # MAX prefers high scores, MIN prefers low scores
         ranked_moves.sort(key=lambda item: item[0], reverse=(current_player == player))
 
-        return [move for _, move in ranked_moves]
+        return ranked_moves
 
     def has_valid_move(self, board, reserves, player):
         owners, sizes = top_view(board)
@@ -175,23 +174,24 @@ class StudentAgent(Agent):
         return False
 
     def make_move(self, board, reserves, player, move):
-        # Play a legal move in place (no copy, no re-validation).
         size = move.size
+
         if move.src is None:
             reserves[player, size] -= 1
         else:
-            board[move.src[0], move.src[1], size] = 0
+            board[move.src[0], move.src[1], size] = EMPTY
+
         board[move.dest[0], move.dest[1], size] = player
 
     def undo_move(self, board, reserves, player, move):
-        # Exactly reverse make_move.
         size = move.size
-        board[move.dest[0], move.dest[1], size] = 0
+        board[move.dest[0], move.dest[1], size] = EMPTY
+
         if move.src is None:
             reserves[player, size] += 1
         else:
             board[move.src[0], move.src[1], size] = player
-    
+
     def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline, ply):
         if time.perf_counter() >= deadline:
             raise TimeoutError
@@ -261,7 +261,10 @@ class StudentAgent(Agent):
 
         # Order moves at deeper nodes to improve pruning.
         if depth >= 2:
-            moves = self.order_moves(board, reserves, moves, current_player, player, deadline)
+            children = self.order_moves(board, reserves, moves, current_player, player, deadline)
+        else:
+            children = None
+
         maximizing = current_player == player
 
         if maximizing:
@@ -269,16 +272,23 @@ class StudentAgent(Agent):
         else:
             best_score = float("inf")
 
-        for move in moves:
+        for i in range(len(moves)):
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            self.make_move(board, reserves, current_player, move)
-            try:
-                score = self.minimax(board, reserves, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
-            finally:
-                self.undo_move(board, reserves, current_player, move)
-                
+            if children is not None:
+                _, b, r = children[i]
+                score = self.minimax(b, r, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
+            else:
+                # Avoid unnecessary board copies.
+                move = moves[i]
+                self.make_move(board, reserves, current_player, move)
+
+                try:
+                    score = self.minimax(board, reserves, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
+                finally:
+                    self.undo_move(board, reserves, current_player, move)
+
             if maximizing:
                 best_score = max(best_score, score)
                 alpha = max(alpha, best_score)
