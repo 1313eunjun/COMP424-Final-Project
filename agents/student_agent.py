@@ -32,11 +32,11 @@ class StudentAgent(Agent):
 
         # Precompute winning line coordinates
         self.lines = [tuple((int(r), int(c)) for r, c in line) for line in LINES[WIN_LENGTH]]
-
+        self.flat_lines = [tuple(r * 4 + c for r, c in line) for line in self.lines]
     def step(self, board, reserves, player, opponent):
         # Leave enough time for tournament execution.
         start = time.perf_counter()
-        deadline = start + 1.6
+        deadline = start + 1.4
 
         self.nodes = 0
         self.cutoffs = 0
@@ -57,7 +57,7 @@ class StudentAgent(Agent):
         while time.perf_counter() < deadline:
             try:
                 move, score, ordered_moves = self.search_depth(board, reserves, player, opponent, moves, depth, deadline)
-            except TimeoutError:
+            except Exception:
                 # Keep the last completed search result.
                 break
 
@@ -70,7 +70,8 @@ class StudentAgent(Agent):
             # Stop when a forced win is found.
             if score >= 99000:
                 break
-
+            if time.perf_counter() > deadline - 0.15:
+                break           
             depth += 1
 
         return best_move
@@ -87,10 +88,11 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            b, r = copy_state(board, reserves)
-            execute_move(b, r, player, move)
-
-            score = self.minimax(b, r, depth - 1, opponent, player, alpha, beta, deadline, 1)
+            self.make_move(board, reserves, player, move)
+            try:
+                score = self.minimax(board, reserves, depth - 1, opponent, player, alpha, beta, deadline, 1)
+            finally:
+                self.undo_move(board, reserves, player, move)
             ranked_moves.append((score, move))
 
             if score > best_score:
@@ -118,26 +120,24 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            b, r = copy_state(board, reserves)
-            execute_move(b, r, current_player, move)
-
-            # Prioritize terminal states
-            winner = check_winner(b, current_player)
+            # Try the move, score the result, then take it back.
+            self.make_move(board, reserves, current_player, move)
+            winner = self.fast_winner(board, current_player)
 
             if winner == player:
                 score = 100000
             elif winner == 3 - player:
                 score = -100000
             else:
-                score = self.evaluate(b, r, player)
+                score = self.evaluate(board, reserves, player)
 
-            # Reuse the copied state during search.
-            ranked_moves.append((score, b, r))
+            self.undo_move(board, reserves, current_player, move)
+            ranked_moves.append((score, move))
 
         # MAX prefers high scores, MIN prefers low scores
         ranked_moves.sort(key=lambda item: item[0], reverse=(current_player == player))
 
-        return ranked_moves
+        return [move for _, move in ranked_moves]
 
     def has_valid_move(self, board, reserves, player):
         owners, sizes = top_view(board)
@@ -172,26 +172,40 @@ class StudentAgent(Agent):
                     return True
 
         return False
-
+    
+    def fast_winner(self, board, mover):
+        # Same result as check_winner, without numpy overhead.
+        owners = []
+        for row in board.tolist():
+            for small, medium, large in row:
+                owners.append(large if large else (medium if medium else small))
+        opponent = 3 - mover
+        for a, b, c, d in self.flat_lines:
+            if owners[a] == opponent and owners[b] == opponent and owners[c] == opponent and owners[d] == opponent:
+                return opponent
+        for a, b, c, d in self.flat_lines:
+            if owners[a] == mover and owners[b] == mover and owners[c] == mover and owners[d] == mover:
+                return mover
+        return 0
+    
     def make_move(self, board, reserves, player, move):
+        # Play a legal move in place (no copy, no re-validation).
         size = move.size
-
         if move.src is None:
             reserves[player, size] -= 1
         else:
-            board[move.src[0], move.src[1], size] = EMPTY
-
+            board[move.src[0], move.src[1], size] = 0
         board[move.dest[0], move.dest[1], size] = player
 
     def undo_move(self, board, reserves, player, move):
+        # Exactly reverse make_move.
         size = move.size
-        board[move.dest[0], move.dest[1], size] = EMPTY
-
+        board[move.dest[0], move.dest[1], size] = 0
         if move.src is None:
             reserves[player, size] += 1
         else:
             board[move.src[0], move.src[1], size] = player
-
+    
     def minimax(self, board, reserves, depth, current_player, player, alpha, beta, deadline, ply):
         if time.perf_counter() >= deadline:
             raise TimeoutError
@@ -201,7 +215,7 @@ class StudentAgent(Agent):
         opponent = 3 - player
         last_mover = 3 - current_player
 
-        winner = check_winner(board, last_mover)
+        winner = self.fast_winner(board, last_mover)
 
         # Prefer faster wins and delay unavoidable losses.
         if winner == player:
@@ -236,10 +250,6 @@ class StudentAgent(Agent):
 
         # Avoid generating all moves at leaf nodes.
         if depth == 0:
-            if not self.has_valid_move(board, reserves, current_player):
-                if current_player == player:
-                    return -100000 + ply
-                return 100000 - ply
 
             score = self.evaluate(board, reserves, player)
 
@@ -261,10 +271,7 @@ class StudentAgent(Agent):
 
         # Order moves at deeper nodes to improve pruning.
         if depth >= 2:
-            children = self.order_moves(board, reserves, moves, current_player, player, deadline)
-        else:
-            children = None
-
+            moves = self.order_moves(board, reserves, moves, current_player, player, deadline)
         maximizing = current_player == player
 
         if maximizing:
@@ -272,23 +279,16 @@ class StudentAgent(Agent):
         else:
             best_score = float("inf")
 
-        for i in range(len(moves)):
+        for move in moves:
             if time.perf_counter() >= deadline:
                 raise TimeoutError
 
-            if children is not None:
-                _, b, r = children[i]
-                score = self.minimax(b, r, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
-            else:
-                # Avoid unnecessary board copies.
-                move = moves[i]
-                self.make_move(board, reserves, current_player, move)
-
-                try:
-                    score = self.minimax(board, reserves, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
-                finally:
-                    self.undo_move(board, reserves, current_player, move)
-
+            self.make_move(board, reserves, current_player, move)
+            try:
+                score = self.minimax(board, reserves, depth - 1, 3 - current_player, player, alpha, beta, deadline, ply + 1)
+            finally:
+                self.undo_move(board, reserves, current_player, move)
+                
             if maximizing:
                 best_score = max(best_score, score)
                 alpha = max(alpha, best_score)
