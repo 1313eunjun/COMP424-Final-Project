@@ -32,7 +32,7 @@ class StudentAgent(Agent):
 
         # Precompute winning line coordinates
         self.lines = [tuple((int(r), int(c)) for r, c in line) for line in LINES[WIN_LENGTH]]
-
+        self.flat_lines = [tuple(r * 4 + c for r, c in line) for line in self.lines]
     def step(self, board, reserves, player, opponent):
         # Leave enough time for tournament execution.
         start = time.perf_counter()
@@ -122,7 +122,7 @@ class StudentAgent(Agent):
 
             # Try the move, score the result, then take it back.
             self.make_move(board, reserves, current_player, move)
-            winner = check_winner(board, current_player)
+            winner = self.fast_winner(board, current_player)
 
             if winner == player:
                 score = 100000
@@ -172,7 +172,22 @@ class StudentAgent(Agent):
                     return True
 
         return False
-
+    
+    def fast_winner(self, board, mover):
+        # Same result as check_winner, without numpy overhead.
+        owners = []
+        for row in board.tolist():
+            for small, medium, large in row:
+                owners.append(large if large else (medium if medium else small))
+        opponent = 3 - mover
+        for a, b, c, d in self.flat_lines:
+            if owners[a] == opponent and owners[b] == opponent and owners[c] == opponent and owners[d] == opponent:
+                return opponent
+        for a, b, c, d in self.flat_lines:
+            if owners[a] == mover and owners[b] == mover and owners[c] == mover and owners[d] == mover:
+                return mover
+        return 0
+    
     def make_move(self, board, reserves, player, move):
         # Play a legal move in place (no copy, no re-validation).
         size = move.size
@@ -200,7 +215,7 @@ class StudentAgent(Agent):
         opponent = 3 - player
         last_mover = 3 - current_player
 
-        winner = check_winner(board, last_mover)
+        winner = self.fast_winner(board, last_mover)
 
         # Prefer faster wins and delay unavoidable losses.
         if winner == player:
@@ -235,10 +250,6 @@ class StudentAgent(Agent):
 
         # Avoid generating all moves at leaf nodes.
         if depth == 0:
-            if not self.has_valid_move(board, reserves, current_player):
-                if current_player == player:
-                    return -100000 + ply
-                return 100000 - ply
 
             score = self.evaluate(board, reserves, player)
 
